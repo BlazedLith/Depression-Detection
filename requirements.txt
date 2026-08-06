@@ -1,0 +1,17 @@
+# win/ stack — Python 3.12 recommended
+# System: ffmpeg on PATH (audio extract + Hospital static fps=2)
+#
+# PyTorch CUDA 12.4 wheels (matches this project's venv):
+#   pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+# Then:
+#   pip install -r requirements.txt
+
+numpy>=1.26
+pandas>=2.0
+scipy>=1.11
+Pillow>=10.0
+opencv-python>=4.8
+opensmile>=2.5
+facenet-pytorch>=2.5
+torch>=2.2
+torchvision>=0.17

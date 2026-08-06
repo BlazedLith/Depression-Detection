@@ -161,13 +161,100 @@ not Test leakage.
 - With win regional + original A01 at `w=0.699`, Test recovers **7.070** exactly.
   The ~0.04 MAE gap is entirely from the re-trained static member.
 
+## Environment setup
+
+Python **3.12** recommended. You need: a venv with the packages in [`requirements.txt`](requirements.txt), a CUDA-capable PyTorch build if you have a GPU, and **ffmpeg on your system PATH** (not installed by pip).
+
+### 1. Create and activate a venv
+
+```powershell
+cd path\to\Depression-Detection   # this repo (win/ contents at root if you cloned the GitHub repo)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+```
+
+### 2. Install PyTorch (GPU) then the rest
+
+CUDA 12.4 wheels (what this project was developed with):
+
+```powershell
+pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements.txt
+```
+
+CPU-only (slower extract/train):
+
+```powershell
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
+
+Check GPU:
+
+```powershell
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+### 3. Install ffmpeg (required)
+
+Used for:
+
+- **AVEC + Hospital audio** — demux video audio to 16 kHz wav before openSMILE eGeMAPS
+- **Hospital static extract** — `ffmpeg -vf fps=2` to sample long interviews
+
+pip does **not** put a working `ffmpeg` CLI on PATH for this stack. Install a system build.
+
+**Windows (pick one):**
+
+```powershell
+# Option A — winget
+winget install --id Gyan.FFmpeg -e
+
+# Option B — Chocolatey (admin shell)
+choco install ffmpeg -y
+```
+
+Or install a static build from [https://www.gyan.dev/ffmpeg/builds/](https://www.gyan.dev/ffmpeg/builds/) (e.g. `ffmpeg-release-essentials.zip`), unzip somewhere stable (e.g. `C:\ffmpeg`), and add `C:\ffmpeg\bin` to **User → Environment variables → Path**.
+
+Close and reopen the terminal after changing PATH.
+
+**Verify** (must print a version, not “not recognized”):
+
+```powershell
+ffmpeg -version
+where.exe ffmpeg
+```
+
+From Python (same check the extract code relies on):
+
+```powershell
+python -c "import shutil; print(shutil.which('ffmpeg'))"
+```
+
+If that prints `None`, notebooks will fail on audio (and Hospital static) even if pip packages are fine.
+
+**Linux:** `sudo apt install ffmpeg` (or distro equivalent). **macOS:** `brew install ffmpeg`.
+
+### 4. Jupyter kernel
+
+```powershell
+pip install ipykernel
+python -m ipykernel install --user --name win-depression --display-name "Python (win)"
+```
+
+In VS Code / Jupyter, select that kernel before running the notebooks.
+
+---
+
 ## How to run
 
 ### AVEC2014 (publication stack)
 
-1. Activate the project venv (CUDA torch + facenet-pytorch + opensmile).
-2. Run `[01_extract.ipynb](01_extract.ipynb)` end-to-end. Existing NPZs are skipped (resume-safe).
-3. Run `[02_train.ipynb](02_train.ipynb)`: parameter count → static CV → regional CV → OOF blend → final fit → Test.
+1. Finish [Environment setup](#environment-setup) (venv + torch + `requirements.txt` + ffmpeg).
+2. Point `lib.DATASET_ROOT` at your AVEC2014 tree (default `…/AVEC2014` next to this package when nested under the research workspace).
+3. Run [`01_extract.ipynb`](01_extract.ipynb) end-to-end. Existing NPZs are skipped (resume-safe).
+4. Run [`02_train.ipynb`](02_train.ipynb): parameter count → static CV → regional CV → OOF blend → final fit → Test.
 
 Regional extraction is the slow step. Do not clear `features/regions/` unless you intend a full re-extract.
 
@@ -177,8 +264,8 @@ Separate from the AVEC publication path. Use this when running on the supervisor
 
 ### How to run
 
-1. Activate the project venv (CUDA torch + facenet-pytorch + opensmile; `ffmpeg` on PATH).
-2. Open `[01_extract_hospital.ipynb](01_extract_hospital.ipynb)`.
+1. Finish [Environment setup](#environment-setup) (ffmpeg is mandatory for Hospital static + audio).
+2. Open [`01_extract_hospital.ipynb`](01_extract_hospital.ipynb).
 3. In the setup cell, set `H.HOSPITAL_ROOT` to the dataset root, e.g. Seagate `…/Hospital_Data` or `E:/Depression/Dataset`.
 4. Expected layout under that root:
 
@@ -195,8 +282,8 @@ HOSPITAL_ROOT/
   test_label.csv  # ignored
 ```
 
-1. Run cells top to bottom. Optional smoke cell checks wiring; then audio → static → regions. Existing NPZs under `features_hospital/` are skipped (resume-safe).
-2. Hospital **training** is not in `02_train.ipynb` yet (HAMD ≠ BDI; folds differ).
+5. Run cells top to bottom. Optional smoke cell checks wiring; then audio → static → regions. Existing NPZs under `features_hospital/` are skipped (resume-safe).
+6. Hospital **training** is not in `02_train.ipynb` yet (HAMD ≠ BDI; folds differ).
 
 | Item         | Value                                                    |
 | ------------ | -------------------------------------------------------- |

@@ -26,11 +26,19 @@ import lib as W
 
 HOSPITAL_ROOT = Path(r"E:/Depression/Dataset")
 FEATURES_HOSPITAL_ROOT = W.WIN_ROOT / "features_hospital"
+ARTIFACTS_HOSPITAL_ROOT = W.WIN_ROOT / "artifacts_hospital"
 SMOKE_DIR_NAME = "@Dataset"
 PARTITION_DIRS = ("train", "dev", "test")
 LABEL_CSV_NAME = "label.csv"
 DETECT_SCALE = 0.5
 VIDEO_STEM_RE = re.compile(r"^(?P<stem>\d+)$", re.IGNORECASE)
+# HAMD-17 style range (dataset observed max ~44); used for regional clip_output.
+HAMD_MIN, HAMD_MAX = 0.0, 52.0
+REGIONAL_CONFIG = {
+    **W.REGIONAL_CONFIG,
+    "clip_min": HAMD_MIN,
+    "clip_max": HAMD_MAX,
+}
 
 
 def normalize_sample_id(stem: str | int) -> str:
@@ -161,6 +169,158 @@ def ensure_feature_dirs(features_root: Path | None = None) -> Path:
     for sub in ("static_visual", "regions", "audio"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     return root
+
+
+def ensure_artifact_dirs(artifact_root: Path | None = None) -> Path:
+    root = Path(artifact_root or ARTIFACTS_HOSPITAL_ROOT)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+# --------------------------------------------------------------------------- #
+# Train-side index / folds / feature loaders (features_hospital/)
+# --------------------------------------------------------------------------- #
+
+
+def _with_bdi_alias(index: pd.DataFrame) -> pd.DataFrame:
+    """lib.py trainers read ``index.bdi``; alias HAMD into that column."""
+    out = index.copy()
+    if "hamd" not in out.columns:
+        raise KeyError("hospital index missing hamd")
+    out["bdi"] = out["hamd"].astype(np.float64)
+    return out.reset_index(drop=True)
+
+
+def load_traindev_index(root: Path | None = None) -> pd.DataFrame:
+    """Train ∪ Dev rows with HAMD (+ bdi alias for lib trainers)."""
+    full = build_hospital_index(root, require_labels=True)
+    traindev = full[full.official_partition.isin(["train", "dev"])].copy()
+    if traindev.empty:
+        raise ValueError("no train/dev videos found under HOSPITAL_ROOT")
+    return _with_bdi_alias(traindev.sort_values(["subject_id", "sample_id"]))
+
+
+def load_test_index(root: Path | None = None) -> pd.DataFrame:
+    full = build_hospital_index(root, require_labels=True)
+    test = full[full.official_partition == "test"].copy()
+    if test.empty:
+        raise ValueError("no test videos found under HOSPITAL_ROOT")
+    return _with_bdi_alias(test.sort_values(["subject_id", "sample_id"]))
+
+
+def load_test_labels(test_index: pd.DataFrame) -> np.ndarray:
+    return test_index.hamd.to_numpy(np.float64)
+
+
+def make_folds(index: pd.DataFrame, n_folds: int = 5, seed: int = W.SEED) -> list[dict]:
+    """Subject-wise 5-fold with nested inner val (same shape as lib.make_folds)."""
+    subjects = np.asarray(sorted(int(s) for s in index.subject_id.unique()), dtype=np.int64)
+    if len(subjects) < n_folds:
+        raise ValueError(f"need at least {n_folds} subjects for CV, got {len(subjects)}")
+    rng = np.random.default_rng(int(seed))
+    subjects = rng.permutation(subjects)
+    fold_of = {int(subject): int(i % n_folds) for i, subject in enumerate(subjects)}
+    folds = []
+    for fold_id in range(n_folds):
+        val_subjects = {s for s, f in fold_of.items() if f == fold_id}
+        outer_val = index.index[index.subject_id.isin(val_subjects)].to_numpy()
+        outer_train = index.index[~index.subject_id.isin(val_subjects)].to_numpy()
+        inner_id = (fold_id + 1) % n_folds
+        inner_subjects = {s for s, f in fold_of.items() if f == inner_id}
+        inner_val = index.index[
+            index.subject_id.isin(inner_subjects) & ~index.subject_id.isin(val_subjects)
+        ].to_numpy()
+        inner_train = np.setdiff1d(outer_train, inner_val)
+        if len(inner_train) == 0 or len(inner_val) == 0 or len(outer_val) == 0:
+            raise ValueError(
+                f"degenerate hospital fold {fold_id}: "
+                f"inner_train={len(inner_train)} inner_val={len(inner_val)} outer_val={len(outer_val)}"
+            )
+        folds.append(
+            {
+                "fold_id": fold_id,
+                "inner_val_fold": inner_id,
+                "outer_train": outer_train,
+                "outer_val": outer_val,
+                "inner_train": inner_train,
+                "inner_val": inner_val,
+            }
+        )
+    return folds
+
+
+def load_static_bundle(index: pd.DataFrame, features_root: Path | None = None) -> W.StaticBundle:
+    root = Path(features_root or FEATURES_HOSPITAL_ROOT)
+    visual_root = root / "static_visual"
+    audio_root = root / "audio"
+    visuals, vmiss, vavail, audios, amiss, aavail = [], [], [], [], [], []
+    for sample_id in index.sample_id.astype(str):
+        for path in (visual_root / f"{sample_id}.npz", audio_root / f"{sample_id}.npz"):
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"missing Hospital feature {path} — run 01_extract_hospital.ipynb first"
+                )
+        v, vm, va = W._load_task_npz(visual_root, sample_id)
+        a, am, aa = W._load_task_npz(audio_root, sample_id)
+        visuals.append(v)
+        vmiss.append(vm)
+        vavail.append(va)
+        audios.append(a)
+        amiss.append(am)
+        aavail.append(aa)
+    return W.StaticBundle(
+        index.sample_id.astype(str).to_numpy(),
+        np.stack(visuals),
+        np.stack(vmiss),
+        np.stack(vavail),
+        np.stack(audios),
+        np.stack(amiss),
+        np.stack(aavail),
+    )
+
+
+def load_regional_bundle(index: pd.DataFrame, features_root: Path | None = None) -> W.RegionalBundle:
+    root = Path(features_root or FEATURES_HOSPITAL_ROOT)
+    region_root = root / "regions"
+    audio_root = root / "audio"
+    features, valid, segments, task_valid = [], [], [], []
+    audios, amiss, aavail = [], [], []
+    region_names = None
+    for sample_id in index.sample_id.astype(str):
+        path = region_root / f"{sample_id}.npz"
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"missing Hospital feature {path} — run 01_extract_hospital.ipynb first"
+            )
+        with np.load(path, allow_pickle=False) as data:
+            names = tuple(str(r) for r in data["region_names"])
+            if region_names is None:
+                region_names = names
+            block = np.asarray(data["region_features"], np.float32)
+            mask = np.asarray(data["frame_valid_mask"], bool)
+            segment = np.asarray(data["segment_index"], np.int16)
+            present = np.asarray(data["task_present"], bool)
+            available = present & np.asarray(data["task_valid"], bool)
+        mask = mask & available[:, None]
+        features.append(np.where(mask[:, :, None, None], block, 0.0))
+        valid.append(mask)
+        segments.append(segment)
+        task_valid.append(available)
+        a, am, aa = W._load_task_npz(audio_root, sample_id)
+        audios.append(a)
+        amiss.append(am)
+        aavail.append(aa)
+    return W.RegionalBundle(
+        index.sample_id.astype(str).to_numpy(),
+        np.stack(features).astype(np.float32),
+        np.stack(valid),
+        np.stack(segments),
+        np.stack(task_valid),
+        region_names or W.REGION_NAMES,
+        np.stack(audios),
+        np.stack(amiss),
+        np.stack(aavail),
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -1121,7 +1121,11 @@ def train_regional_epochs(model, tensors, y, config, generator, epochs, *, valid
             with torch.inference_mode():
                 pred = model(val_tensors).detach().cpu().numpy()
             if config.get("clip_output", False):
-                pred = np.clip(pred, BDI_MIN, BDI_MAX)
+                pred = np.clip(
+                    pred,
+                    config.get("clip_min", BDI_MIN),
+                    config.get("clip_max", BDI_MAX),
+                )
             metrics = metric_vector(y_val, pred)
             rank = (metrics["mae"], metrics["rmse"], epoch)
             current = None if selected_metrics is None else (
@@ -1174,7 +1178,11 @@ def run_cv_regional(bundle: RegionalBundle, index: pd.DataFrame, folds: list[dic
         with torch.inference_mode():
             pred = model(va).detach().cpu().numpy()
         if config.get("clip_output", False):
-            pred = np.clip(pred, BDI_MIN, BDI_MAX)
+            pred = np.clip(
+                pred,
+                config.get("clip_min", BDI_MIN),
+                config.get("clip_max", BDI_MAX),
+            )
         oof[fold["outer_val"]] = pred
         fold_details.append({"fold_id": fold["fold_id"], "inner_best_epoch": int(epoch), "inner_metrics": metrics})
         print(f"  regional fold {fold['fold_id']}: inner MAE {metrics['mae']:.3f} @ epoch {epoch}")

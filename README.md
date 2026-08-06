@@ -22,15 +22,18 @@ The architecture is late fusion of two structurally different members:
 
 ```text
 win/
-  lib.py                   # AVEC data, extraction, models, CV, fusion
-  hospital.py              # Hospital/HAMD index + long-video extract adapters
-  01_extract.ipynb         # AVEC2014 feature extraction (resume-safe)
-  01_extract_hospital.ipynb# Hospital/HAMD feature extraction
-  02_train.ipynb           # AVEC train, OOF blend, Test, parameter count
-  README.md                # this file
-  features/                # AVEC caches
-  features_hospital/       # Hospital caches (separate tree)
-  artifacts/
+  lib.py                    # AVEC data, extraction, models, CV, fusion
+  hospital.py               # Hospital/HAMD index, extract + train loaders
+  01_extract.ipynb          # AVEC2014 feature extraction
+  01_extract_hospital.ipynb # Hospital/HAMD feature extraction
+  02_train.ipynb            # AVEC train → features/ → artifacts/
+  02_train_hospital.ipynb   # Hospital train → features_hospital/ → artifacts_hospital/
+  requirements.txt
+  README.md
+  features/                 # AVEC caches (gitignored)
+  features_hospital/        # Hospital caches (gitignored)
+  artifacts/                # AVEC models (gitignored)
+  artifacts_hospital/       # Hospital models (gitignored)
 ```
 
 ## Data contract
@@ -282,31 +285,46 @@ HOSPITAL_ROOT/
   test_label.csv  # ignored
 ```
 
-5. Run cells top to bottom. Optional smoke cell checks wiring; then audio → static → regions. Existing NPZs under `features_hospital/` are skipped (resume-safe).
-6. Hospital **training** is not in `02_train.ipynb` yet (HAMD ≠ BDI; folds differ).
+5. Run extract cells top to bottom. Optional smoke cell checks wiring; then audio → static → regions. Existing NPZs under `features_hospital/` are skipped (resume-safe).
+6. Run [`02_train_hospital.ipynb`](02_train_hospital.ipynb) (not `02_train.ipynb`) for HAMD CV / blend / Test. Artifacts go to `artifacts_hospital/`.
 
-| Item         | Value                                                    |
-| ------------ | -------------------------------------------------------- |
-| Notebook     | `[01_extract_hospital.ipynb](01_extract_hospital.ipynb)` |
-| Features out | `win/features_hospital/{static_visual,regions,audio}/`   |
-| Label        | **HAMD** from `label.csv` (not BDI-II)                   |
-| Unit         | 1 interview MP4 → Freeform slot; Northwind marked absent |
+| Item | Value |
+|---|---|
+| Extract notebook | [`01_extract_hospital.ipynb`](01_extract_hospital.ipynb) |
+| Train notebook | [`02_train_hospital.ipynb`](02_train_hospital.ipynb) |
+| Features | `win/features_hospital/{static_visual,regions,audio}/` |
+| Artifacts | `win/artifacts_hospital/` |
+| Label | **HAMD** from `label.csv` (not BDI-II); clip `[0, 52]` |
+| Unit | 1 interview MP4 → Freeform slot; Northwind marked absent |
+| CV | subject-wise 5-fold on Train∪Dev (`hospital.make_folds`) |
+
+**Which features does train use?**
+
+| Notebook | Index | Feature root | Target |
+|---|---|---|---|
+| `02_train.ipynb` | AVEC Train∪Dev / Test | `features/` | BDI-II |
+| `02_train_hospital.ipynb` | Hospital train∪dev / test folders | `features_hospital/` | HAMD |
+
+Loaders for Hospital train live in [`hospital.py`](hospital.py): `load_traindev_index`, `load_test_index`, `load_static_bundle`, `load_regional_bundle`, `make_folds`.
 
 ### Where the data loader is
 
 All Hospital path / index / long-video extract logic lives in `[hospital.py](hospital.py)`. Edit there if the tree, labels, or sampling change:
 
-| Function                     | Role                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------- |
-| `HOSPITAL_ROOT`              | Default dataset root (override in the notebook setup cell)                      |
-| `FEATURES_HOSPITAL_ROOT`     | Output cache (`win/features_hospital/`)                                         |
-| `load_hamd_table`            | Reads master `label.csv`                                                        |
-| `build_hospital_index`       | Scans `train`/`dev`/`test`, joins HAMD; **ignores** `splits/` and `*_label.csv` |
-| `build_smoke_index`          | Optional `@Dataset` listing                                                     |
-| `extract_hospital_*_sample`  | Audio / static / regional writers (2-slot NPZ, Northwind absent)                |
-| `DETECT_SCALE`               | Face-detect downscale (default `0.5`)                                           |
-| `sample_frames_2fps_seek`    | Static frame sample via ffmpeg `fps=2`                                          |
-| `decode_planned_frames_seek` | Regional 64-frame plan via OpenCV seeks                                         |
+| Function | Role |
+|---|---|
+| `HOSPITAL_ROOT` | Default dataset root (override in notebook setup) |
+| `FEATURES_HOSPITAL_ROOT` | Feature cache (`win/features_hospital/`) |
+| `ARTIFACTS_HOSPITAL_ROOT` | Train outputs (`win/artifacts_hospital/`) |
+| `load_hamd_table` | Reads master `label.csv` |
+| `build_hospital_index` | Scans `train`/`dev`/`test`, joins HAMD; ignores bogus splits |
+| `load_traindev_index` / `load_test_index` | Train indexes for `02_train_hospital.ipynb` |
+| `load_static_bundle` / `load_regional_bundle` | Load NPZs from `features_hospital/` |
+| `make_folds` | Subject-wise 5-fold on Hospital Train∪Dev |
+| `extract_hospital_*_sample` | Audio / static / regional writers |
+| `DETECT_SCALE` | Face-detect downscale (default `0.5`) |
+| `sample_frames_2fps_seek` | Static frames via ffmpeg `fps=2` |
+| `decode_planned_frames_seek` | Regional 64-frame seeks |
 
 AVEC loaders stay in `[lib.py](lib.py)` (`load_traindev_index`, `extract_static_sample`, …) and are unchanged.
 

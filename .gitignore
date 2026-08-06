@@ -1,6 +1,7 @@
 ﻿features/
 features_hospital/
 artifacts/
+artifacts_hospital/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
